@@ -6,14 +6,10 @@ import {
   createRootRoute,
 } from '@tanstack/react-router'
 import * as React from 'react'
-import { Download, HardDrive, Layers } from 'lucide-react'
-import { BlockBanner } from '~/components/BlockBanner'
-import { CloudflareBanner } from '~/components/CloudflareBanner'
+import { Download, Layers, Library } from 'lucide-react'
+import { HeaderDownloadBadge } from '~/components/ActiveDownloadIndicator'
 import { DefaultCatchBoundary } from '~/components/DefaultCatchBoundary'
 import { NotFound } from '~/components/NotFound'
-import { QuitButton } from '~/components/QuitButton'
-import { SessionBadge } from '~/components/SessionBadge'
-import { SessionProvider } from '~/context/session'
 import appCss from '~/styles/app.css?url'
 import { seo } from '~/utils/seo'
 
@@ -23,8 +19,9 @@ export const Route = createRootRoute({
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       ...seo({
-        title: 'Meu Mangá',
-        description: 'Baixador local de mangás do Sakura Mangás.',
+        title: 'Mangá to EPUB',
+        description:
+          'Organize e transforme seus mangás em arquivos EPUB prontos para leitura.',
       }),
     ],
     links: [
@@ -43,95 +40,87 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <head>
         <HeadContent />
       </head>
-      <body className="flex min-h-screen flex-col bg-neutral-950 text-neutral-100">
-        <SessionProvider>
-          <BlockBanner />
-          <CloudflareBanner />
-          <header className="border-b border-neutral-800/60 bg-neutral-950/80 backdrop-blur-sm">
-            <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2">
-              {/* Wordmark com ícone - clica para voltar à home */}
-              <Link
-                to="/"
-                className="flex items-center gap-2 font-mono text-sm font-bold uppercase tracking-[0.2em] text-neutral-300 transition hover:text-white"
-                style={{ textShadow: '0 0 8px rgba(228,228,231,0.2)' }}
-              >
-                <img
-                  src="/favicon.svg"
-                  alt=""
-                  width={20}
-                  height={20}
-                  aria-hidden="true"
-                />
-                MEU MANGÁ
-              </Link>
-              {/* Controles - pills na ordem do fluxo: montar → baixar → biblioteca */}
-              <div className="flex items-center gap-2">
-                <Link
-                  to="/montagens"
-                  activeProps={{
-                    className:
-                      'border-neutral-700 bg-neutral-800 text-neutral-200',
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-1.5 font-mono text-xs uppercase tracking-wide text-neutral-400 transition hover:border-neutral-700 hover:text-neutral-200"
-                >
-                  <Layers size={12} aria-hidden="true" />
-                  Montagens
-                </Link>
-                <Link
-                  to="/downloads"
-                  activeProps={{
-                    className:
-                      'border-neutral-700 bg-neutral-800 text-neutral-200',
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-1.5 font-mono text-xs uppercase tracking-wide text-neutral-400 transition hover:border-neutral-700 hover:text-neutral-200"
-                >
-                  <Download size={12} aria-hidden="true" />
-                  Downloads
-                </Link>
-                <Link
-                  to="/pasta"
-                  activeProps={{
-                    className:
-                      'border-neutral-700 bg-neutral-800 text-neutral-200',
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-1.5 font-mono text-xs uppercase tracking-wide text-neutral-400 transition hover:border-neutral-700 hover:text-neutral-200"
-                >
-                  <HardDrive size={12} aria-hidden="true" />
-                  Meus Mangás
-                </Link>
-                <SessionBadge />
-                <QuitButton />
-              </div>
-            </div>
-          </header>
+      <body className="flex min-h-screen flex-col bg-[#0b0a0d] text-[#f6f0e4] antialiased selection:bg-[#e0483e]/35 selection:text-white">
+        {/* Faixa sutil lateral vertical inspirada em lombadas de mangá */}
+        <div
+          className="pointer-events-none fixed left-3 top-1/2 hidden -translate-y-1/2 select-none flex-col items-center gap-3 text-[11px] font-bold tracking-[0.4em] text-white/[0.06] xl:flex"
+          style={{ writingMode: 'vertical-rl' }}
+          aria-hidden="true"
+        >
+          <span>漫画から電子書籍へ</span>
+          <span className="h-8 w-px bg-white/[0.07]" />
+          <span>VOL.</span>
+        </div>
 
-          <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-6">
-            {children}
-          </main>
-
-          {/* Rodapé sutil com crédito do criador */}
-          <footer className="flex items-center justify-center gap-1.5 border-t border-neutral-900 py-3 text-xs text-neutral-600">
-            <span>feito por Pedro Rosa</span>
-            <span aria-hidden="true">·</span>
-            <a
-              href="https://github.com/pedrorcruzz/meu-manga"
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-1 transition-colors hover:text-neutral-400"
+        <header className="sticky top-0 z-30 border-b-2 border-white/[0.08] bg-[#0b0a0d]/90 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3">
+            {/* Marca com carimbo hanko + tipografia de capa de mangá */}
+            <Link
+              to="/"
+              className="group flex items-center gap-3 text-[#f6f0e4] transition"
             >
-              {/* GitHub mark SVG - lucide-react nesta versão não inclui Github */}
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                aria-hidden="true"
+              <span className="relative flex h-9 w-9 items-center justify-center rounded-md border-2 border-[#f6f0e4]/85 bg-[#e0483e] text-sm font-black text-[#fff9f0] shadow-[3px_3px_0px_rgba(246,240,228,0.22)] transition-transform group-hover:-translate-x-0.5 group-hover:-translate-y-0.5">
+                巻
+              </span>
+              <span className="flex flex-col leading-none">
+                <span className="text-[16px] font-black tracking-[-0.02em]">
+                  Mangá <span className="font-light italic text-[#e0483e]">to</span> EPUB
+                </span>
+                <span className="mt-1 text-[9px] font-bold tracking-[0.26em] text-[#8d857c] uppercase">
+                  Estante Digital
+                </span>
+              </span>
+            </Link>
+
+            {/* Navegação estilo quadros/abas */}
+            <nav className="flex items-center gap-1.5" aria-label="Principal">
+              <Link
+                to="/montagens"
+                activeProps={{
+                  className:
+                    'bg-[#f6f0e4] text-[#111014] border-[#f6f0e4] font-bold shadow-[2px_2px_0px_#e0483e]',
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.03] px-3.5 py-1.5 text-xs font-medium text-[#c9c0b5] transition hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
               >
-                <path d="M12 0C5.37 0 0 5.373 0 12c0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.385-1.335-1.755-1.335-1.755-1.087-.744.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23A11.52 11.52 0 0 1 12 5.803c1.02.005 2.047.138 3.006.404 2.29-1.552 3.297-1.23 3.297-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 21.795 24 17.298 24 12c0-6.627-5.373-12-12-12z" />
-              </svg>
-            </a>
-          </footer>
-        </SessionProvider>
+                <Layers size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">Montagens</span>
+              </Link>
+              <Link
+                to="/downloads"
+                activeProps={{
+                  className:
+                    'bg-[#f6f0e4] text-[#111014] border-[#f6f0e4] font-bold shadow-[2px_2px_0px_#e0483e]',
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.03] px-3.5 py-1.5 text-xs font-medium text-[#c9c0b5] transition hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
+              >
+                <Download size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">Downloads</span>
+              </Link>
+              <HeaderDownloadBadge />
+              <Link
+                to="/pasta"
+                activeProps={{
+                  className:
+                    'bg-[#f6f0e4] text-[#111014] border-[#f6f0e4] font-bold shadow-[2px_2px_0px_#e0483e]',
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.03] px-3.5 py-1.5 text-xs font-medium text-[#c9c0b5] transition hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
+              >
+                <Library size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">Biblioteca</span>
+              </Link>
+            </nav>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-5 py-7">
+          {children}
+        </main>
+
+        <footer className="flex items-center justify-center gap-2 border-t border-white/[0.07] py-4 text-xs text-[#7c746c]">
+          <span className="font-bold text-[#a9a095]">Mangá to EPUB</span>
+          <span aria-hidden="true">·</span>
+          <span>por João Rosa</span>
+        </footer>
         <Scripts />
       </body>
     </html>

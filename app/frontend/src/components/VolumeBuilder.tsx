@@ -667,46 +667,6 @@ export function VolumeBuilder({
             </HelpButton>
           </div>
         </div>
-
-        {/* Formato do nome dos volumes (prefixo + forma dos números) */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800/60 pt-3">
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
-              Formato do nome
-            </span>
-            <HelpButton label="Como funciona o formato do nome?">
-              Define como cada volume é nomeado - e também o nome da pasta no
-              disco (ex.: Manga 001). Escolha o prefixo e a forma dos números;
-              a numeração continua incremental. Vale para o Volume Inteligente
-              e o manual, e você ainda pode renomear cada volume
-              individualmente depois.
-            </HelpButton>
-          </div>
-          <label className="flex items-center gap-1.5 text-xs text-neutral-400">
-            Prefixo
-            <Dropdown
-              value={nameFormat.prefix}
-              options={PREFIX_OPTIONS}
-              onChange={(prefix) => changeNameFormat({ ...nameFormat, prefix })}
-              ariaLabel="Prefixo do nome do volume"
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-xs text-neutral-400">
-            Números
-            <Dropdown
-              value={nameFormat.digits}
-              options={DIGITS_OPTIONS}
-              onChange={(digits) => changeNameFormat({ ...nameFormat, digits })}
-              ariaLabel="Forma dos números do volume"
-            />
-          </label>
-          <span className="ml-auto flex items-center gap-1.5 font-mono text-xs text-neutral-500">
-            exemplo:
-            <span className="rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-neutral-200">
-              {volumeNameExample(nameFormat)}
-            </span>
-          </span>
-        </div>
       </div>
 
       {/* ── Resumo ──────────────────────────────────────────────────────────── */}

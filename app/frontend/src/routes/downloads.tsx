@@ -35,6 +35,8 @@ import {
   NoSessionError,
   type ChapterTask,
   type DownloadRequest,
+  type EpubDirection,
+  type EpubMode,
   type JobStatus,
   type JobSummary,
   type MangaTree,
@@ -42,7 +44,12 @@ import {
   type VolumeInput,
 } from '~/api/client'
 import { useDownloadEvents } from '~/api/events'
+import {
+  ActiveDownloadBanner,
+  type LiveError,
+} from '~/components/ActiveDownloadIndicator'
 import { ConfirmDialog } from '~/components/ConfirmDialog'
+import { EpubExportModal } from '~/components/EpubExportModal'
 import { PageGallery } from '~/components/PageGallery'
 import { SortMenu } from '~/components/SortMenu'
 import { Dropdown } from '~/components/Dropdown'
@@ -121,6 +128,17 @@ function DownloadsPage() {
 
   const [listTick, setListTick] = useState(0)
   const [progressMap, setProgressMap] = useState<LiveProgress>({})
+  // Capítulo atual sendo baixado por job (para exibir no card mesmo fechado).
+  const [currentChapters, setCurrentChapters] = useState<Record<string, string>>(
+    {},
+  )
+  // Aviso rápido quando a geração automática de EPUB termina.
+  const [epubToast, setEpubToast] = useState<{
+    jobId: string
+    message: string
+  } | null>(null)
+  // Erros recentes recebidos via SSE (capítulos falhos, captcha, EPUB, etc.).
+  const [liveErrors, setLiveErrors] = useState<LiveError[]>([])
   const [filter, setFilter] = useState<FilterMode>('all')
   // Popup de confirmação da própria interface (substitui window.confirm).
   const [confirmState, setConfirmState] = useState<{
@@ -140,6 +158,9 @@ function DownloadsPage() {
   // Formato do nome dos volumes — mesmo store da aba de montagem (persistido no
   // SQLite). Mexer aqui reflete lá e vice-versa; prevalece a última escolha.
   const nameFormat = useVolumeFormat()
+  // Preferência de geração automática de EPUB para downloads de volumes pendentes.
+  const [epubMode, setEpubMode] = useState<EpubMode>('volume')
+  const [epubDirection, setEpubDirection] = useState<EpubDirection>('ltr')
 
   // Consome a seleção pendente uma vez, ao montar a tela, já reaplicando o formato
   // persistido aos nomes dos volumes (mantém a paridade com a aba de montagem).
@@ -177,8 +198,13 @@ function DownloadsPage() {
   const { data, error, rawError } = useAsync(() => api.listJobs(), [listTick])
 
   useDownloadEvents((e) => {
-    if (e.type === 'progress' && e.chapterNumber !== undefined) {
+    if (e.type === 'chapter_start' && e.chapterNumber !== undefined) {
       const chapterNumber = e.chapterNumber
+      setCurrentChapters((prev) => ({ ...prev, [e.jobId]: chapterNumber }))
+      setListTick((t) => t + 1)
+    } else if (e.type === 'progress' && e.chapterNumber !== undefined) {
+      const chapterNumber = e.chapterNumber
+      setCurrentChapters((prev) => ({ ...prev, [e.jobId]: chapterNumber }))
       setProgressMap((prev) => ({
         ...prev,
         [e.jobId]: {
@@ -189,7 +215,33 @@ function DownloadsPage() {
           },
         },
       }))
+    } else if (e.type === 'epub_done') {
+      setEpubToast({
+        jobId: e.jobId,
+        message: e.message || 'EPUB gerado com sucesso!',
+      })
+      setListTick((t) => t + 1)
+    } else if (e.type === 'error') {
+      const msg = e.message || 'Erro desconhecido durante o download'
+      setLiveErrors((prev) => {
+        const entry: LiveError = {
+          id: `${e.jobId}-${e.chapterNumber ?? 'all'}-${Date.now()}`,
+          jobId: e.jobId,
+          chapterNumber: e.chapterNumber,
+          message: msg,
+          at: Date.now(),
+        }
+        return [entry, ...prev].slice(0, 5)
+      })
+      setListTick((t) => t + 1)
     } else {
+      if (e.type === 'job_done') {
+        setCurrentChapters((prev) => {
+          const next = { ...prev }
+          delete next[e.jobId]
+          return next
+        })
+      }
       setListTick((t) => t + 1)
     }
   })
@@ -353,6 +405,9 @@ function DownloadsPage() {
       order: pending.order,
       chapters: vols.flatMap((v) => v.chapters),
       volumes: vols,
+      epubMode,
+      epubDirection,
+      metadata: pending.metadata,
     }
     try {
       const { jobId } = await api.createJob(body)
@@ -365,6 +420,16 @@ function DownloadsPage() {
       })
     } catch (err) {
       if (err instanceof NoSessionError) refreshSession()
+      const msg = err instanceof Error ? err.message : String(err)
+      setLiveErrors((prev) => [
+        {
+          id: `start-${Date.now()}`,
+          jobId: '',
+          message: `Falha ao iniciar download: ${msg}`,
+          at: Date.now(),
+        },
+        ...prev,
+      ].slice(0, 5))
     } finally {
       setStaging(false)
       setListTick((t) => t + 1)
@@ -419,6 +484,20 @@ function DownloadsPage() {
             onFilterChange={setFilter}
             canClear={finishedCount > 0}
             onClear={() => void clearHistory()}
+          />
+
+          {/* Indicador ao vivo do que está sendo baixado agora (e aviso de EPUB pronto) */}
+          <ActiveDownloadBanner
+            jobs={list}
+            progressMap={progressMap}
+            currentChapters={currentChapters}
+            epubToast={epubToast}
+            onDismissToast={() => setEpubToast(null)}
+            errors={liveErrors}
+            onDismissError={(id) =>
+              setLiveErrors((prev) => prev.filter((err) => err.id !== id))
+            }
+            onClearErrors={() => setLiveErrors([])}
           />
 
           {/* Por que demora: ritmo calmo para não tomar bloqueio */}
@@ -506,24 +585,60 @@ function DownloadsPage() {
         {hasPending ? (
           <div className="grid gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:items-stretch">
             {/* Esquerda: seleção de volumes recém-montados */}
-            <PendingVolumesPanel
-              pending={pending}
-              busy={staging}
-              statuses={volumeStatuses}
-              diskCovers={diskCovers}
-              editor={pendingEditor}
-              nameFormat={nameFormat}
-              onChangeFormat={changeFormat}
-              onDownloadVolume={(v) => void startVolumes([v])}
-              onDownloadAll={() =>
-                void startVolumes(
-                  pending.volumes.filter(
-                    (v) => volumeStatuses[v.name] !== 'done',
-                  ),
-                )
-              }
-              onDiscard={() => setPending(null)}
-            />
+            <div className="flex min-h-0 flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-900/40 bg-amber-950/20 px-3 py-2 text-xs">
+                <BookOpen
+                  size={14}
+                  className="shrink-0 text-amber-400"
+                  aria-hidden="true"
+                />
+                <span className="font-medium text-amber-200">EPUB:</span>
+                <select
+                  value={epubMode}
+                  onChange={(e) => setEpubMode(e.target.value as EpubMode)}
+                  className="rounded border border-amber-800/60 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
+                  aria-label="Agrupamento do EPUB"
+                >
+                  <option value="volume">1 EPUB por volume</option>
+                  <option value="chapter">1 EPUB por capítulo</option>
+                  <option value="none">Só imagens (JPG)</option>
+                </select>
+                {epubMode !== 'none' && (
+                  <select
+                    value={epubDirection}
+                    onChange={(e) =>
+                      setEpubDirection(e.target.value as EpubDirection)
+                    }
+                    className="rounded border border-amber-800/60 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
+                    aria-label="Sentido de leitura no Kindle"
+                  >
+                    <option value="rtl">Mangá (D → E)</option>
+                    <option value="ltr">HQ/Webtoon (E → D)</option>
+                  </select>
+                )}
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col">
+                <PendingVolumesPanel
+                  pending={pending}
+                  busy={staging}
+                  statuses={volumeStatuses}
+                  diskCovers={diskCovers}
+                  editor={pendingEditor}
+                  nameFormat={nameFormat}
+                  onChangeFormat={changeFormat}
+                  onDownloadVolume={(v) => void startVolumes([v])}
+                  onDownloadAll={() =>
+                    void startVolumes(
+                      pending.volumes.filter(
+                        (v) => volumeStatuses[v.name] !== 'done',
+                      ),
+                    )
+                  }
+                  onDownloadSelected={(vols) => void startVolumes(vols)}
+                  onDiscard={() => setPending(null)}
+                />
+              </div>
+            </div>
             {/* Direita: downloads */}
             {downloadsColumn}
           </div>
@@ -587,6 +702,7 @@ function PendingVolumesPanel({
   onChangeFormat,
   onDownloadVolume,
   onDownloadAll,
+  onDownloadSelected,
   onDiscard,
 }: {
   pending: PendingDownload
@@ -600,14 +716,46 @@ function PendingVolumesPanel({
   onChangeFormat: (fmt: VolumeNameFormat) => void
   onDownloadVolume: (v: VolumeInput) => void
   onDownloadAll: () => void
+  onDownloadSelected: (vols: VolumeInput[]) => void
   onDiscard: () => void
 }) {
   // Volume aberto no preview só-leitura (número do volume). null = fechado.
   const [previewVolume, setPreviewVolume] = useState<number | null>(null)
+  // Volumes selecionados via checkbox para download em lote personalizado.
+  const [selectedVols, setSelectedVols] = useState<Set<string>>(new Set())
   const totalChapters = pending.volumes.reduce(
     (s, v) => s + v.chapters.length,
     0,
   )
+
+  const selectableVolumes = useMemo(
+    () =>
+      pending.volumes.filter((v) => {
+        const s = statuses[v.name] ?? 'idle'
+        return s !== 'done' && s !== 'downloading'
+      }),
+    [pending.volumes, statuses],
+  )
+  const allSelected =
+    selectableVolumes.length > 0 &&
+    selectableVolumes.every((v) => selectedVols.has(v.name))
+
+  function toggleVolumeSelection(name: string) {
+    setSelectedVols((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+  }
+
+  function toggleAllSelection() {
+    if (allSelected) {
+      setSelectedVols(new Set())
+    } else {
+      setSelectedVols(new Set(selectableVolumes.map((v) => v.name)))
+    }
+  }
 
   // Aba ativa: "safe" (padrão, 1 volume por vez) x "all" (tudo de uma vez).
   const [tab, setTab] = useState<'safe' | 'all'>('safe')
@@ -693,115 +841,62 @@ function PendingVolumesPanel({
         </button>
       </div>
 
-      {/* Formato do nome dos volumes (mesma escolha da aba de montagem) */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-neutral-800 bg-neutral-900/50 px-3 py-2">
-        <span className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
-          Formato do nome
-        </span>
-        <label className="flex items-center gap-1.5 text-xs text-neutral-400">
-          Prefixo
-          <Dropdown
-            value={nameFormat.prefix}
-            options={PREFIX_OPTIONS}
-            onChange={(prefix) => onChangeFormat({ ...nameFormat, prefix })}
-            ariaLabel="Prefixo do nome do volume"
-            triggerClassName="flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-xs text-neutral-200 transition-colors hover:border-neutral-500 focus:border-neutral-500 focus:outline-none"
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-neutral-300">
+        <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-neutral-200">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={toggleAllSelection}
+            disabled={selectableVolumes.length === 0 || busy}
+            className="h-4 w-4 cursor-pointer rounded border-white/25 bg-neutral-900 accent-[#e0483e] disabled:cursor-not-allowed disabled:opacity-40"
           />
-        </label>
-        <label className="flex items-center gap-1.5 text-xs text-neutral-400">
-          Números
-          <Dropdown
-            value={nameFormat.digits}
-            options={DIGITS_OPTIONS}
-            onChange={(digits) => onChangeFormat({ ...nameFormat, digits })}
-            ariaLabel="Forma dos números do volume"
-            triggerClassName="flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-xs text-neutral-200 transition-colors hover:border-neutral-500 focus:border-neutral-500 focus:outline-none"
-          />
-        </label>
-        <span className="ml-auto flex items-center gap-1.5 font-mono text-xs text-neutral-500">
-          ex.:
-          <span className="rounded border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-neutral-200">
-            {volumeNameExample(nameFormat)}
-          </span>
-        </span>
-      </div>
-
-      {/* Abas: baixar seguro (padrão) x tudo de uma vez */}
-      <div className="flex w-fit gap-1 rounded-lg border border-neutral-800 bg-neutral-900/60 p-1">
-        <button
-          type="button"
-          onClick={() => setTab('safe')}
-          aria-pressed={tab === 'safe'}
-          className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-            tab === 'safe'
-              ? 'bg-emerald-600 text-white'
-              : 'text-neutral-400 hover:text-neutral-200'
-          }`}
-        >
-          <ShieldCheck size={13} aria-hidden="true" />
-          Baixar de forma segura
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('all')}
-          aria-pressed={tab === 'all'}
-          className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-            tab === 'all'
-              ? 'bg-amber-600 text-white'
-              : 'text-neutral-400 hover:text-neutral-200'
-          }`}
-        >
-          <Zap size={13} aria-hidden="true" />
-          Baixar tudo de uma vez
-        </button>
-      </div>
-
-      {/* Explicação + ação da aba ativa */}
-      {tab === 'safe' ? (
-        <p className="flex items-center gap-1.5 rounded-lg border border-emerald-800/40 bg-emerald-950/20 px-2.5 py-1.5 text-[11px] leading-snug text-emerald-200/80">
-          <ShieldCheck size={12} className="shrink-0" aria-hidden="true" />
           <span>
-            <span className="font-semibold text-emerald-200">Recomendado:</span>{' '}
-            um volume por vez, com{' '}
-            <span className="font-semibold text-emerald-100">15–20 min</span> de
-            intervalo — evita bloqueio por “atividade incomum”.
-          </span>
-        </p>
-      ) : (
-        <div className="space-y-2.5 rounded-lg border border-amber-800/40 bg-amber-950/20 p-3">
-          <p className="flex items-start gap-1.5 text-xs leading-relaxed text-amber-200/80">
-            <AlertTriangle
-              size={13}
-              className="mt-0.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Enfileira{' '}
-              <span className="font-semibold text-amber-100">
-                todos os {pending.volumes.length} volumes
-              </span>{' '}
-              de uma vez. Baixamos um capítulo por vez com pausas, mas em
-              coleções grandes o site pode disparar o bloqueio por “atividade
-              incomum”. Se acontecer, o download{' '}
-              <span className="font-semibold text-amber-100">não para</span>:
-              aguarda a liberação e continua sozinho — só demora mais.
+            Selecionar todos{' '}
+            <span className="font-mono text-[11px] text-neutral-500">
+              ({selectedVols.size}/{selectableVolumes.length})
             </span>
-          </p>
+          </span>
+        </label>
+        <div className="flex items-center gap-2">
+          {selectedVols.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedVols(new Set())}
+              disabled={busy}
+              className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-neutral-400 transition hover:bg-white/5 hover:text-neutral-200 disabled:opacity-40"
+            >
+              Limpar
+            </button>
+          )}
           <button
             type="button"
-            onClick={onDownloadAll}
-            disabled={busy}
-            className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => {
+              if (selectedVols.size > 0) {
+                const chosen = selectableVolumes.filter((v) =>
+                  selectedVols.has(v.name),
+                )
+                if (chosen.length > 0) {
+                  onDownloadSelected(chosen)
+                  setSelectedVols(new Set())
+                }
+              } else {
+                onDownloadAll()
+              }
+            }}
+            disabled={busy || selectableVolumes.length === 0}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#e0483e] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#cf3e35] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? (
-              <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
             ) : (
-              <Download size={14} aria-hidden="true" />
+              <Download size={12} aria-hidden="true" />
             )}
-            Baixar todos os {pending.volumes.length} volumes
+            {selectedVols.size > 0
+              ? `Baixar selecionados (${selectedVols.size})`
+              : `Baixar todos (${selectableVolumes.length})`}
           </button>
         </div>
-      )}
+      </div>
 
       {/* Busca por volume */}
       <div className="relative">
@@ -921,7 +1016,9 @@ function PendingVolumesPanel({
                       ? 'border-emerald-500/70 ring-1 ring-emerald-500/40'
                       : downloading
                         ? 'border-sky-600/60'
-                        : 'border-neutral-800'
+                        : selectedVols.has(v.name)
+                          ? 'border-[#e0483e] ring-1 ring-[#e0483e]/50'
+                          : 'border-neutral-800'
                   }`}
                 >
                   <div
@@ -966,6 +1063,26 @@ function PendingVolumesPanel({
                           Ver
                         </span>
                       </button>
+                    )}
+                    {/* Checkbox de seleção (para volumes ainda não baixados) */}
+                    {!done && !downloading && (
+                      <label
+                        className="absolute left-1.5 top-1.5 z-10 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md bg-black/70 backdrop-blur-sm transition hover:bg-black/90"
+                        onClick={(e) => e.stopPropagation()}
+                        title={
+                          selectedVols.has(v.name)
+                            ? `Desmarcar ${v.name}`
+                            : `Selecionar ${v.name}`
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedVols.has(v.name)}
+                          onChange={() => toggleVolumeSelection(v.name)}
+                          aria-label={`Selecionar ${v.name}`}
+                          className="h-3.5 w-3.5 cursor-pointer rounded accent-[#e0483e]"
+                        />
+                      </label>
                     )}
                     {/* Selo de estado sobre a capa */}
                     {done && (
@@ -1773,6 +1890,7 @@ function JobCard({
   onRefresh,
 }: JobCardProps) {
   const [expanded, setExpanded] = useState(false)
+  const [showEpubModal, setShowEpubModal] = useState(false)
   const { block } = useSessionContext()
   // Adaptador estável do editor "Consertar volumes" para este download.
   const jobEditor = useMemo(() => api.jobEditor(job.jobId), [job.jobId])
@@ -2137,17 +2255,41 @@ function JobCard({
               </span>
             )}
             {!active && job.completedChapters > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowEditor(true)}
-                className="ml-auto flex items-center gap-1.5 rounded-lg border border-neutral-700 px-2.5 py-1 font-mono text-[11px] text-neutral-300 transition-colors hover:bg-neutral-800"
-                title="Reorganizar os volumes na pasta em disco (mover capítulos, capa, corrigir número) sem re-baixar"
-              >
-                <Wrench size={11} aria-hidden="true" />
-                Ver & Editar
-              </button>
+              <div className="ml-auto flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowEpubModal(true)}
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-800/60 bg-amber-950/30 px-2.5 py-1 font-mono text-[11px] text-amber-300 transition-colors hover:bg-amber-950/60"
+                  title="Gerar EPUB (Kindle) por volume ou por capítulo"
+                >
+                  <BookOpen size={11} aria-hidden="true" />
+                  EPUB
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEditor(true)}
+                  className="flex items-center gap-1.5 rounded-lg border border-neutral-700 px-2.5 py-1 font-mono text-[11px] text-neutral-300 transition-colors hover:bg-neutral-800"
+                  title="Reorganizar os volumes na pasta em disco (mover capítulos, capa, corrigir número) sem re-baixar"
+                >
+                  <Wrench size={11} aria-hidden="true" />
+                  Ver & Editar
+                </button>
+              </div>
             )}
           </div>
+          {showEpubModal && (
+            <EpubExportModal
+              title={volumeLabel}
+              volumeCount={volNums.length}
+              onExport={(opts) =>
+                api.exportJobEpub(job.jobId, {
+                  mode: opts.mode,
+                  direction: opts.direction,
+                })
+              }
+              onClose={() => setShowEpubModal(false)}
+            />
+          )}
           {showEditor && (
             <VolumeEditor
               editor={jobEditor}

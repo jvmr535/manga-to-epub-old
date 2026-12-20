@@ -1,24 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- dark zinc background -->
-  <rect width="32" height="32" rx="6" fill="#18181b"/>
-
-  <!-- book shadow / depth layer -->
-  <rect x="10" y="8" width="15" height="19" rx="2" fill="#27272a"/>
-
-  <!-- book body -->
-  <rect x="7" y="6" width="15" height="19" rx="2" fill="#3f3f46"/>
-
-  <!-- spine -->
-  <rect x="7" y="6" width="3.5" height="19" rx="1.5" fill="#52525b"/>
-  <!-- spine highlight -->
-  <rect x="7.5" y="7" width="1" height="17" rx="0.5" fill="#71717a" opacity="0.5"/>
-
-  <!-- manga panels on cover -->
-  <rect x="12.5" y="9" width="7" height="4.5" rx="1" fill="#27272a"/>
-  <rect x="12.5" y="14.5" width="3" height="7" rx="1" fill="#27272a"/>
-  <rect x="16.5" y="14.5" width="3" height="7" rx="1" fill="#27272a"/>
-
-  <!-- subtle page-edge lines on right side -->
-  <rect x="22" y="8" width="1.5" height="17" rx="0.5" fill="#3f3f46"/>
-  <rect x="23.5" y="9" width="1" height="15" rx="0.5" fill="#27272a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#e0483e"/>
+  <rect x="7" y="7" width="50" height="50" rx="9" stroke="#f5efe6" stroke-opacity="0.85" stroke-width="2.5"/>
+  <path d="M19 22.5A3.5 3.5 0 0 1 22.5 19H31v27h-8.5A3.5 3.5 0 0 0 19 49.5v-27Z" fill="#f5efe6"/>
+  <path d="M45 22.5A3.5 3.5 0 0 0 41.5 19H33v27h8.5a3.5 3.5 0 0 1 3.5 3.5v-27Z" fill="#f5efe6" fill-opacity="0.82"/>
 </svg>

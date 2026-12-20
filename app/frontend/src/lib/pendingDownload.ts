@@ -3,7 +3,7 @@
 // estourariam o sessionStorage). Vive só durante a navegação dentro do app;
 // um reload descarta (o usuário refaz a seleção, sem prejuízo).
 
-import type { DownloadOrder, VolumeInput } from '~/api/client'
+import type { DownloadOrder, MangaInfo, VolumeInput } from '~/api/client'
 
 export interface PendingDownload {
   source: string
@@ -11,6 +11,7 @@ export interface PendingDownload {
   title: string
   order: DownloadOrder
   volumes: VolumeInput[]
+  metadata?: MangaInfo
 }
 
 let pending: PendingDownload | null = null

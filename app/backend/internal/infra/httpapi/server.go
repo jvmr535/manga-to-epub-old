@@ -38,6 +38,8 @@ type Deps struct {
 	// FolderEditor é o "Consertar da pasta": mesma edição folder-first, mas sobre
 	// uma pasta de mangá escolhida em qualquer lugar do disco (obra já movida).
 	FolderEditor *usecase.FolderEditor
+	// Epub gera arquivos EPUB 3 (Kindle fixed-layout) por volume ou por capítulo.
+	Epub *usecase.EpubGenerator
 	// Mounts persiste as montagens de volumes da obra (sobrevivem a fechar o app).
 	Mounts MountStore
 }
@@ -109,6 +111,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/downloads/{id}/tree/page/delete", s.deleteTreePage)
 	s.mux.HandleFunc("POST /api/downloads/{id}/tree/page/reorder", s.reorderPages)
 	s.mux.HandleFunc("POST /api/downloads/{id}/tree/chapter/delete", s.deleteChapter)
+	s.mux.HandleFunc("POST /api/downloads/{id}/epub", s.exportJobEpub)
 	// Editor "Consertar da pasta" — mesma edição folder-first sobre uma pasta de
 	// mangá escolhida em qualquer lugar do disco (endereçada por ?path=/body.path).
 	s.mux.HandleFunc("POST /api/folder/pick", s.pickMangaFolder)
@@ -125,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/folder/tree/page/delete", s.folderDeletePage)
 	s.mux.HandleFunc("POST /api/folder/tree/page/reorder", s.folderReorderPages)
 	s.mux.HandleFunc("POST /api/folder/tree/chapter/delete", s.folderDeleteChapter)
+	s.mux.HandleFunc("POST /api/folder/epub", s.exportFolderEpub)
 	// Montagens salvas — persistência dos volumes montados na tela da obra.
 	s.mux.HandleFunc("GET /api/mounts", s.listMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.clearMounts)
@@ -783,28 +787,15 @@ func (s *Server) quit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	sess, err := s.deps.Session.Session(r.Context(), s.deps.Host)
-	hasCookie := err == nil && sess.Valid()
-	// valida de verdade: cookie presente E passa numa requisição real
-	valid := hasCookie
-	if hasCookie && s.deps.Probe != nil {
-		valid = s.deps.Probe(r.Context())
-	}
-	detail := "session ok"
-	switch {
-	case !hasCookie:
-		detail = "open " + s.deps.Host + " in your browser and solve Cloudflare once"
-	case !valid:
-		detail = "session expired — revisit " + s.deps.Host + " in your browser to refresh Cloudflare"
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
+		"source": "mangadex",
 		"session": map[string]any{
-			"valid":  valid,
+			"valid":  true,
 			"source": s.deps.Host,
-			"detail": detail,
+			"detail": "MangaDex API pública ativa",
 		},
-		"block": s.blockStatus(),
+		"block": nil,
 	})
 }
 
@@ -831,7 +822,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	source := def(r.URL.Query().Get("source"), "sakura")
+	source := def(r.URL.Query().Get("source"), "mangadex")
 	query := r.URL.Query().Get("q")
 	if query == "" {
 		writeError(w, http.StatusBadRequest, "missing q")
@@ -863,12 +854,15 @@ type volumeDTO struct {
 }
 
 type enqueueReq struct {
-	Source   string           `json:"source"`
-	Slug     string           `json:"slug"`
-	Title    string           `json:"title"`
-	Order    string           `json:"order"`
-	Chapters []domain.Chapter `json:"chapters"`
-	Volumes  []volumeDTO      `json:"volumes"`
+	Source        string               `json:"source"`
+	Slug          string               `json:"slug"`
+	Title         string               `json:"title"`
+	Order         string               `json:"order"`
+	Chapters      []domain.Chapter     `json:"chapters"`
+	Volumes       []volumeDTO          `json:"volumes"`
+	EpubMode      domain.EpubMode      `json:"epubMode"`
+	EpubDirection domain.EpubDirection `json:"epubDirection"`
+	Metadata      *domain.Manga        `json:"metadata"`
 }
 
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
@@ -877,7 +871,24 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	dr := usecase.DownloadRequest{Source: req.Source, Slug: req.Slug, Title: req.Title, Order: req.Order}
+	epubMode := req.EpubMode
+	epubDir := req.EpubDirection
+	if epubMode == "" && s.deps.Settings != nil {
+		es := s.deps.Settings.EpubSettings()
+		if es.AutoGenerate {
+			epubMode = es.Mode
+			epubDir = es.Direction
+		}
+	}
+	dr := usecase.DownloadRequest{
+		Source:        req.Source,
+		Slug:          req.Slug,
+		Title:         req.Title,
+		Order:         req.Order,
+		EpubMode:      epubMode,
+		EpubDirection: epubDir,
+		Metadata:      req.Metadata,
+	}
 
 	if len(req.Volumes) > 0 {
 		for _, v := range req.Volumes {
@@ -1007,8 +1018,64 @@ func (s *Server) removeJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type epubExportReq struct {
+	Path      string               `json:"path"`
+	Mode      domain.EpubMode      `json:"mode"`
+	Direction domain.EpubDirection `json:"direction"`
+	Volume    string               `json:"volume"`
+	Chapter   string               `json:"chapter"`
+}
+
+// exportJobEpub gera EPUB(s) para a obra de um job já baixado.
+func (s *Server) exportJobEpub(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Epub == nil {
+		writeError(w, http.StatusNotImplemented, "epub generator unavailable")
+		return
+	}
+	var req epubExportReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	res, err := s.deps.Epub.ExportJob(r.PathValue("id"), domain.EpubExportOptions{
+		Mode:      req.Mode,
+		Direction: req.Direction,
+		Volume:    req.Volume,
+		Chapter:   req.Chapter,
+	})
+	if err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// exportFolderEpub gera EPUB(s) para uma pasta arbitrária de mangá no disco.
+func (s *Server) exportFolderEpub(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Epub == nil {
+		writeError(w, http.StatusNotImplemented, "epub generator unavailable")
+		return
+	}
+	var req epubExportReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	res, err := s.deps.Epub.ExportFolder(req.Path, domain.EpubExportOptions{
+		Mode:      req.Mode,
+		Direction: req.Direction,
+		Volume:    req.Volume,
+		Chapter:   req.Chapter,
+	})
+	if err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // settingsPayload monta o JSON completo de configurações (pasta + formato do
-// nome dos volumes + última pasta aberta), tudo persistido no SQLite.
+// nome dos volumes + última pasta aberta + EPUB), tudo persistido no SQLite.
 func (s *Server) settingsPayload() map[string]any {
 	f := s.deps.Settings.VolumeFormat()
 	return map[string]any{
@@ -1019,6 +1086,7 @@ func (s *Server) settingsPayload() map[string]any {
 			"prefix": f.Prefix,
 			"digits": f.Digits,
 		},
+		"epub": s.deps.Settings.EpubSettings(),
 	}
 }
 
@@ -1033,9 +1101,10 @@ type volumeFormatDTO struct {
 
 // settingsReq: campos opcionais (ponteiros) — atualiza só o que vier no corpo.
 type settingsReq struct {
-	DownloadDir      *string          `json:"downloadDir"`
-	MangaFolder      *string          `json:"mangaFolder"`
-	VolumeNameFormat *volumeFormatDTO `json:"volumeNameFormat"`
+	DownloadDir      *string              `json:"downloadDir"`
+	MangaFolder      *string              `json:"mangaFolder"`
+	VolumeNameFormat *volumeFormatDTO     `json:"volumeNameFormat"`
+	Epub             *domain.EpubSettings `json:"epub"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -1065,6 +1134,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			Prefix: req.VolumeNameFormat.Prefix,
 			Digits: req.VolumeNameFormat.Digits,
 		}); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if req.Epub != nil {
+		if err := s.deps.Settings.SetEpubSettings(*req.Epub); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

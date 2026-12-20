@@ -15,6 +15,8 @@ import {
   NoSessionError,
   type Chapter,
   type DownloadRequest,
+  type EpubDirection,
+  type EpubMode,
   type VolumeInput,
 } from '~/api/client'
 import { ChapterList, sortChapters } from '~/components/ChapterList'
@@ -55,6 +57,8 @@ function ObraPage() {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitSessionError, setSubmitSessionError] = useState(false)
+  const [epubMode, setEpubMode] = useState<EpubMode>('chapter')
+  const [epubDirection, setEpubDirection] = useState<EpubDirection>('ltr')
   // null = sem override (usa o título original); string = título editado pelo usuário
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   // true quando o usuário edita o nome do mangá manualmente — impede que a
@@ -72,7 +76,9 @@ function ObraPage() {
   // nome do mangá que o usuário havia editado ao salvá-la — assim "Continuar
   // montagem" não volta ao título original da fonte. Usa o resumo (listMounts)
   // para não baixar as capas só para isso.
+  // Só consulta /api/mounts depois que a lista de capítulos já carregou.
   useEffect(() => {
+    if (!data) return
     let alive = true
     api
       .listMounts()
@@ -90,7 +96,7 @@ function ObraPage() {
     return () => {
       alive = false
     }
-  }, [source, slug])
+  }, [data, source, slug])
 
   function pickMode(m: Mode) {
     userPickedModeRef.current = true
@@ -222,6 +228,9 @@ function ObraPage() {
           url: c.url,
           title: c.title,
         })),
+        epubMode,
+        epubDirection,
+        metadata: data.manga,
       }
       if (volumes) body.volumes = volumes
       await api.createJob(body)
@@ -247,6 +256,7 @@ function ObraPage() {
       title: titleOverride ?? data.manga.title,
       order,
       volumes,
+      metadata: data.manga,
     })
     navigate({ to: '/downloads' })
   }
@@ -594,7 +604,7 @@ function ObraPage() {
             </div>
           </div>
 
-          {/* Ações de download (fora do scroll) */}
+          {/* Ações de download + opção de EPUB (fora do scroll) */}
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -614,6 +624,35 @@ function ObraPage() {
             >
               Baixar todos
             </button>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 px-2.5 py-1.5 text-xs">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-neutral-500">
+                Saída:
+              </span>
+              <select
+                value={epubMode}
+                onChange={(e) => setEpubMode(e.target.value as EpubMode)}
+                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
+                aria-label="Formato de saída EPUB"
+              >
+                <option value="chapter">EPUB por capítulo</option>
+                <option value="volume">1 EPUB único</option>
+                <option value="none">Só imagens (JPG)</option>
+              </select>
+              {epubMode !== 'none' && (
+                <select
+                  value={epubDirection}
+                  onChange={(e) =>
+                    setEpubDirection(e.target.value as EpubDirection)
+                  }
+                  className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
+                  aria-label="Sentido de leitura do EPUB"
+                >
+                  <option value="rtl">Mangá (D → E)</option>
+                  <option value="ltr">HQ/Webtoon (E → D)</option>
+                </select>
+              )}
+            </div>
           </div>
         </div>
       )}

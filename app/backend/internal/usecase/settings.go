@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+
+	"meumanga/internal/domain"
 )
 
 // DirStore is the storage root the settings can read and change.
@@ -50,6 +52,7 @@ func (f VolumeFormat) valid() bool {
 
 const (
 	volumeFormatKey = "volume_name_format"
+	epubSettingsKey = "epub_settings"
 	mangaFolderKey  = "manga_folder"
 	downloadDirKey  = "download_dir"
 )
@@ -174,6 +177,38 @@ func (s *Settings) SetVolumeFormat(f VolumeFormat) error {
 		return err
 	}
 	return s.kv.SetSetting(volumeFormatKey, string(data))
+}
+
+// EpubSettings devolve as preferências padrão de geração de EPUB (ou o padrão).
+func (s *Settings) EpubSettings() domain.EpubSettings {
+	def := domain.DefaultEpubSettings()
+	if s.kv == nil {
+		return def
+	}
+	v, ok, err := s.kv.GetSetting(epubSettingsKey)
+	if err != nil || !ok {
+		return def
+	}
+	var es domain.EpubSettings
+	if err := json.Unmarshal([]byte(v), &es); err != nil || !es.Valid() {
+		return def
+	}
+	return es
+}
+
+// SetEpubSettings persiste as preferências padrão de geração de EPUB.
+func (s *Settings) SetEpubSettings(es domain.EpubSettings) error {
+	if !es.Valid() {
+		es = domain.DefaultEpubSettings()
+	}
+	if s.kv == nil {
+		return nil
+	}
+	data, err := json.Marshal(es)
+	if err != nil {
+		return err
+	}
+	return s.kv.SetSetting(epubSettingsKey, string(data))
 }
 
 // MangaFolder devolve a última pasta de mangá aberta no modo "Consertar da

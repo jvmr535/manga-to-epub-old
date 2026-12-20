@@ -2,18 +2,24 @@ package domain
 
 // Manga is a normalized work as returned by any source.
 type Manga struct {
-	Source      string `json:"source"`
-	MangaID     string `json:"mangaId"`
-	Slug        string `json:"slug"`
-	Title       string `json:"title"`
-	ThumbURL    string `json:"thumbUrl"`
-	Rating      string `json:"rating"`
-	Status      string `json:"status"`
-	Demographic string `json:"demographic"`
-	Year        int    `json:"year"`
-	Views       string `json:"views"`
-	Favorites   string `json:"favorites"`
-	URL         string `json:"url"`
+	Source      string   `json:"source"`
+	MangaID     string   `json:"mangaId"`
+	Slug        string   `json:"slug"`
+	Title       string   `json:"title"`
+	ThumbURL    string   `json:"thumbUrl"`
+	Rating      string   `json:"rating"`
+	Status      string   `json:"status"`
+	Demographic string   `json:"demographic"`
+	Year        int      `json:"year"`
+	Views       string   `json:"views"`
+	Favorites   string   `json:"favorites"`
+	URL         string   `json:"url"`
+	Authors     []string `json:"authors,omitempty"`
+	Artists     []string `json:"artists,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Publisher   string   `json:"publisher,omitempty"`
+	Language    string   `json:"language,omitempty"`
 }
 
 // Chapter is a normalized chapter within a manga.

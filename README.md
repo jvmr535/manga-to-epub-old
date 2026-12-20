@@ -1,131 +1,97 @@
 <p align="center">
-  <img src="app/frontend/public/favicon.svg" width="120" alt="Meu Mangá" />
+  <img src="app/frontend/public/favicon.svg" width="96" alt="Mangá to EPUB" />
 </p>
 
-<h1 align="center">Meu Mangá</h1>
+<h1 align="center">Mangá to EPUB</h1>
 
 <p align="center">
-  Baixador local de mangás com interface web. Busque, monte volumes e baixe direto no seu computador.
-</p>
-
-<p align="center">
-  <img alt="Brasil" src="https://flagcdn.com/br.svg" width="60" />
+  Busque mangás, baixe volumes ou capítulos e gere arquivos <strong>EPUB 3</strong> com metadados completos e organização estilo <strong>Calibre</strong>, prontos para qualquer leitor digital.
 </p>
 
 <p align="center">
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white" />
-  <img alt="Linux" src="https://img.shields.io/badge/Linux-1a1a1a?logo=linux&logoColor=white" />
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-0078D6?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTAgMy40IDkuOCAydjkuNUgwem0xMC45LTEuNUwyNCAwdjExLjRIMTAuOXpNMCAxMi42aDkuOHY5LjVMMCAyMC42em0xMC45IDBIMjRWMjRsLTEzLjEtMS45eiIvPjwvc3ZnPg%3D%3D" />
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
+  <img alt="EPUB 3" src="https://img.shields.io/badge/Formato-EPUB%203-e0483e" />
+  <img alt="Licença" src="https://img.shields.io/badge/Licença-MIT-f6f0e4" />
 </p>
 
-|  |  |
-|:--:|:--:|
-| ![Home](docs/screenshots/home.png) | ![Meus Mangás](docs/screenshots/biblioteca.png) |
-| ![Revisar e baixar](docs/screenshots/revisar-baixar.png) | ![Ver & Editar volumes](docs/screenshots/ver-editar.png) |
-| ![Editar capa por formato](docs/screenshots/capa-formato.png) | ![Downloads](docs/screenshots/downloads.png) |
+---
 
-<p align="center">
-  <img src="docs/screenshots/preview-capitulos.png" alt="Preview das páginas de um capítulo, com as ações de capa e páginas" width="760" />
-</p>
+### Como funciona
 
-<br>
+O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) que consome diretamente a **API pública oficial do MangaDex** (`https://api.mangadex.org`) via HTTP simples — sem precisar de cookies de navegador, sem Cloudflare, sem captcha e sem navegador headless.
 
-### Sobre
+1. **Busca com capas:** digite o nome da obra na tela inicial e navegue pelos resultados em grade visual com capa, status, ano e demografia.
+2. **Download inteligente de capítulos e volumes:**
+   - Busca capítulos em **`pt-BR`** (com fallback automático para **`en`** quando não há tradução em português).
+   - Deduplica scanlations mantendo automaticamente a versão com mais páginas.
+   - **Por volume:** os capítulos dentro do mesmo volume são baixados em **paralelo** e, ao concluir cada volume, há um intervalo de **15 segundos** antes de iniciar o próximo.
+   - **Por capítulo:** os capítulos são baixados de forma **sequencial** com intervalo de **5 segundos** entre eles.
+   - O botão **Baixar todos** enfileira todos os volumes respeitando esses intervalos para evitar `429 Too Many Requests`.
+3. **Geração automática de EPUB 3 (padrão Calibre):**
+   - Cada EPUB é gerado somente depois que todos os capítulos do volume/capítulo terminam de baixar, garantindo a ordem exata.
+   - Layout fixo (`pre-paginated`) com dimensões reais de cada imagem no `viewport`.
+   - Sentido de leitura padrão **esquerda → direita (`ltr`)**, com opção para trocar para **direita → esquerda (`rtl`)**.
+   - Metadados completos embutidos no `OEBPS/content.opf`: título, autor(es), artista(s), sinopse, ano, tags/gêneros, idioma, editora, série e índice (`belongs-to-collection` + `calibre:series` / `calibre:series_index`).
+   - Índice navegável em EPUB 3 (`nav.xhtml`) e fallback EPUB 2 (`toc.ncx`).
+4. **Arquivamento no formato Calibre:**
+   Os EPUBs são salvos diretamente na sua pasta de downloads seguindo a estrutura:
 
-**Meu Mangá** é um app web local (roda na sua máquina) para baixar mangás de forma
-organizada. Você busca a obra, vê os capítulos, monta volumes (inclusive com capa) e
-baixa tudo em JPGs numerados, prontos pro seu leitor ou pro Kindle.
+   ```text
+   Downloads/
+   └── Nome do Autor/
+       ├── NOME DO MANGÁ VOL.01/
+       │   └── NOME DO MANGÁ VOL.01 - Nome do Autor.epub
+       └── NOME DO MANGÁ CAP.01/
+           └── NOME DO MANGÁ CAP.01 - Nome do Autor.epub
+   ```
+5. **Indicadores em tempo real e Biblioteca:**
+   - Barra de progresso ao vivo em **Downloads** e badge compacto no cabeçalho global.
+   - Painel visual de erros recentes quando algum capítulo falha, com opção de **Refazer o que faltou**.
+   - Tela **Biblioteca** para visualizar obras baixadas, editar capas/páginas/volumes e exportar EPUBs novamente sob demanda (um `metadata.json` é mantido na pasta da obra para preservar os metadados).
 
-### Recursos
-
-- **Buscar e baixar** por conectores (um site = um conector), em JPGs numerados
-  prontos pro leitor.
-- **Montar volumes** do jeito que quiser: agrupar capítulos, definir capa e o formato
-  do nome dos volumes.
-- **Ver & Editar volumes** direto na pasta em disco, sem re-baixar: mover capítulos
-  entre volumes, corrigir números, reordenar/apagar páginas e mexer nas capas — as
-  páginas se renumeram sozinhas.
-- **Capa por formato**: ao adicionar/trocar a capa, dá pra redimensionar para a
-  resolução exata do seu **Kindle** (busca por modelo — todos os aparelhos) ou um
-  **tamanho personalizado**. O resize é de **alta qualidade** e serve pra qualquer
-  aparelho, não só Kindle.
-- **Editar capa em massa**: aplica um formato à capa (1ª página do 1º capítulo) de
-  **todos os volumes** de uma vez.
-- **Histórico do formato + voltar ao original**: o app guarda a capa original e o
-  formato aplicado, então você vê que a capa foi alterada, qual formato foi usado, e
-  pode **reverter** quando quiser.
-- **Biblioteca "Meus Mangás"** e **histórico de downloads** com re-download por
-  capítulo.
+---
 
 ### Requisitos
 
-- <a href="https://go.dev/dl/" target="_blank" rel="noreferrer">Go</a> 1.25 ou mais recente (backend)
-- <a href="https://nodejs.org/" target="_blank" rel="noreferrer">Node</a> (serve o frontend)
-- <a href="https://bun.sh/" target="_blank" rel="noreferrer">Bun</a> (build e dependências do frontend)
-- Um navegador Chromium que você use (Chrome, Brave, Edge, Dia, Arc, Vivaldi, Opera)
+- [Go](https://go.dev/dl/) 1.25+
+- [Node.js](https://nodejs.org/)
+- [Bun](https://bun.sh/)
 
-### 1. Instalação e uso
+---
 
-No terminal, clone o projeto, entre na pasta e rode:
+### Como usar
 
 ```bash
-git clone https://github.com/pedrorcruzz/meu-manga.git
-cd meu-manga
+git clone <url-do-seu-fork>
+cd manga-to-epub
 make
 ```
 
-Só isso. O `make` baixa as dependências automaticamente (se ainda não tiver),
-compila, sobe tudo e abre o navegador em `http://localhost:3000`. Não precisa
-rodar `make install` antes.
+O `make` verifica/instala as dependências, compila o frontend, sobe backend (`:8080`) e frontend (`:3000`) e abre o navegador automaticamente.
 
-**Estrutura dos arquivos baixados:**
+### Comandos disponíveis
 
-```
-Downloads/
-└── Nome do Mangá/
-    └── Nome do Mangá V001/
-        └── Cap 1/
-            ├── 001.jpg
-            ├── 002.jpg
-            └── ...
-```
+| Comando | O que faz |
+|---|---|
+| `make` / `make start` | Compila e sobe backend + frontend em `http://localhost:3000` |
+| `make localhost` / `make dev` | Sobe em modo de desenvolvimento com hot-reload (Vite HMR) |
+| `make stop` | Encerra os processos e libera as portas `8080` e `3000` |
+| `make test` | Roda os testes do backend |
+| `make check` | Verifica tipos TypeScript do frontend (`tsc --noEmit`) |
 
-### 2. Comandos
+### Variáveis de ambiente opcionais
 
-| Comando          | O que faz                                                        |
-|------------------|------------------------------------------------------------------|
-| `make`           | Instala deps (se preciso), compila e sobe tudo e abre o navegador |
-| `make start`     | Igual ao `make`                                                  |
-| `make localhost` | Sobe em modo dev (Vite HMR, hot-reload) — também instala deps    |
-| `make stop`      | Encerra tudo, libera as portas e apaga os builds                 |
-| `make install`   | Baixa as dependências do backend e do frontend (opcional)        |
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `MM_ADDR` | `:8080` | Endereço/porta do backend Go |
+| `MM_DOWNLOAD_DIR` | `~/Downloads` | Pasta raiz dos downloads e da biblioteca |
+| `MM_DATA_DIR` | `~/.meumanga` | Pasta do banco SQLite (histórico, montagens e preferências) |
+| `MM_CHAPTER_DELAY_MS` | `5000` | Delay em ms entre capítulos no modo sequencial |
+| `MM_HISTORY_RETENTION_DAYS` | `30` | Dias de retenção do histórico (`0` = manter para sempre) |
 
-**Encerrar o programa:** dá pra encerrar de duas formas, rodando `make stop` no terminal
-ou clicando no botão **Encerrar** no canto superior direito do app. Os dois desligam o
-backend e o frontend e liberam as portas 8080 e 3000.
+---
 
-### 3. Conectores
+### Autor
 
-O Meu Mangá busca os mangás através de conectores. Cada site é um conector.
-
-<details open>
-<summary>🌸 <strong>Sakura Mangás</strong></summary>
-
-<br>
-
-Mangás em PT-BR. O site é protegido por Cloudflare, então, uma vez, abra
-<a href="https://sakuramangas.org/" target="_blank" rel="noreferrer">sakuramangas.org</a>
-no seu navegador e passe o desafio "Um momento…". O app reaproveita esse cookie
-automaticamente para acessar o site. Se o badge de sessão ficar vermelho, é só refazer
-isso (tem um botão no aviso).
-
-Ao baixar muitos capítulos, o site pode pedir um captcha do leitor. O app avisa qual
-capítulo precisa; é só abrir ele no navegador e resolver.
-
-</details>
-
-<br>
-
-<p align="center">
-  ⭐ <strong>Se o Meu Mangá te ajudou, deixa uma estrela no repositório!</strong> Ajuda muito o projeto a crescer. ⭐
-</p>
+Desenvolvido e mantido por **João Rosa**. Distribuído sob a licença [MIT](LICENSE).

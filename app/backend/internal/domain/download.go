@@ -35,6 +35,11 @@ type Job struct {
 	TotalChapters     int           `json:"totalChapters"`
 	CompletedChapters int           `json:"completedChapters"`
 	CreatedAt         time.Time     `json:"createdAt"`
+	// EPUB generation preferences and metadata for this job (optional).
+	EpubMode      EpubMode      `json:"epubMode,omitempty"`
+	EpubDirection EpubDirection `json:"epubDirection,omitempty"`
+	EpubFiles     []string      `json:"epubFiles,omitempty"`
+	Metadata      *Manga        `json:"metadata,omitempty"`
 }
 
 // Pending reports whether the job still has chapters left to download
@@ -57,6 +62,7 @@ const (
 	EventChapterStart EventType = "chapter_start"
 	EventChapterDone  EventType = "chapter_done"
 	EventJobDone      EventType = "job_done"
+	EventEpubDone     EventType = "epub_done"
 	EventError        EventType = "error"
 )
 

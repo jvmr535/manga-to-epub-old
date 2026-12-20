@@ -1,9 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,7 +35,7 @@ func Load() Config {
 		DownloadDir:      env("MM_DOWNLOAD_DIR", filepath.Join(home, "Downloads")),
 		BrowserBin:       env("MM_BROWSER_BIN", defaultBrowserBin(home)),
 		Headless:         env("MM_HEADLESS", "true") != "false",
-		UserAgent:        env("MM_USER_AGENT", defaultUA),
+		UserAgent:        env("MM_USER_AGENT", detectDefaultUA()),
 		MaxWorkers:       2,
 		DataDir:          env("MM_DATA_DIR", filepath.Join(home, ".meumanga")),
 		ChapterDelay:     time.Duration(envInt("MM_CHAPTER_DELAY_MS", 5000)) * time.Millisecond,
@@ -50,13 +54,58 @@ func envInt(key string, def int) int {
 	return def
 }
 
-// defaultBrowserBin prefere o Chromium já baixado pelo Playwright, se existir.
+// detectDefaultUA detects the installed Chromium major version on macOS so the
+// User-Agent matches the browser that minted the cf_clearance cookie (Cloudflare
+// binds cf_clearance to the exact Chrome major version).
+func detectDefaultUA() string {
+	if runtime.GOOS == "darwin" {
+		plists := []string{
+			"/Applications/Google Chrome.app/Contents/Info.plist",
+			"/Applications/Dia.app/Contents/Info.plist",
+			"/Applications/Brave Browser.app/Contents/Info.plist",
+			"/Applications/Microsoft Edge.app/Contents/Info.plist",
+			"/Applications/Vivaldi.app/Contents/Info.plist",
+			"/Applications/Arc.app/Contents/Info.plist",
+			"/Applications/Chromium.app/Contents/Info.plist",
+		}
+		for _, p := range plists {
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			out, err := exec.Command("defaults", "read", p, "CFBundleShortVersionString").Output()
+			if err != nil {
+				continue
+			}
+			ver := strings.TrimSpace(string(out))
+			if major, _, _ := strings.Cut(ver, "."); major != "" {
+				if _, err := strconv.Atoi(major); err == nil {
+					return fmt.Sprintf(
+						"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36",
+						major,
+					)
+				}
+			}
+		}
+	}
+	return defaultUA
+}
+
+// defaultBrowserBin prefere o Chromium do Playwright se existir, ou o Google Chrome
+// instalado no sistema (para casar a versão real com o cookie cf_clearance).
 func defaultBrowserBin(home string) string {
-	p := filepath.Join(home, "Library", "Caches", "ms-playwright",
-		"chromium-1228", "chrome-mac-arm64",
-		"Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing")
-	if _, err := os.Stat(p); err == nil {
-		return p
+	candidates := []string{
+		filepath.Join(home, "Library", "Caches", "ms-playwright",
+			"chromium-1228", "chrome-mac-arm64",
+			"Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
 	return ""
 }

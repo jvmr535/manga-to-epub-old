@@ -76,9 +76,20 @@ export interface Chapter {
 
 export interface MangaInfo {
   source: string
+  mangaId?: string
   slug: string
   title: string
   thumbUrl: string
+  status?: string
+  demographic?: string
+  year?: number
+  url?: string
+  authors?: string[]
+  artists?: string[]
+  description?: string
+  tags?: string[]
+  publisher?: string
+  language?: string
 }
 
 export interface ChaptersResponse {
@@ -93,6 +104,21 @@ export type JobStatus =
   | 'failed'
   | 'canceled'
 
+export type EpubMode = 'none' | 'volume' | 'chapter'
+export type EpubDirection = 'rtl' | 'ltr'
+
+export interface EpubSettings {
+  autoGenerate: boolean
+  mode: EpubMode
+  direction: EpubDirection
+}
+
+export interface EpubResult {
+  dir: string
+  count: number
+  files: string[]
+}
+
 export interface JobSummary {
   jobId: string
   source: string
@@ -104,6 +130,9 @@ export interface JobSummary {
   completedChapters: number
   /** Data de criação em ISO-8601 (histórico). */
   createdAt?: string
+  epubMode?: EpubMode
+  epubDirection?: EpubDirection
+  epubFiles?: string[]
 }
 
 export interface ChapterTask {
@@ -200,6 +229,12 @@ export interface DownloadRequest {
   chapters: ChapterInput[]
   /** Presente apenas no modo "Montar volumes". */
   volumes?: VolumeInput[]
+  /** Modo de geração de EPUB pós-download (opcional). */
+  epubMode?: EpubMode
+  /** Sentido de leitura no Kindle: 'rtl' (mangá) ou 'ltr' (HQ/webtoon). */
+  epubDirection?: EpubDirection
+  /** Metadados da obra (autor, sinopse, ano, tags) para EPUB no padrão Calibre. */
+  metadata?: MangaInfo
 }
 
 export type DownloadEventType =
@@ -207,6 +242,7 @@ export type DownloadEventType =
   | 'chapter_start'
   | 'chapter_done'
   | 'job_done'
+  | 'epub_done'
   | 'error'
 
 export interface DownloadEvent {
@@ -233,6 +269,7 @@ export interface Settings {
   /** Última pasta de mangá aberta no modo "Consertar da pasta" ("" se nenhuma). */
   mangaFolder: string
   volumeNameFormat: VolumeNameFormatDTO
+  epub?: EpubSettings
 }
 
 /**
@@ -645,6 +682,32 @@ export const api = {
       `/downloads/${encodeURIComponent(jobId)}/tree/chapter/delete`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /** Gera arquivos EPUB 3 (Kindle) a partir de um download já concluído. */
+  exportJobEpub: (
+    jobId: string,
+    body: {
+      mode: EpubMode
+      direction: EpubDirection
+      volume?: string
+      chapter?: string
+    },
+  ) =>
+    req<EpubResult>(`/downloads/${encodeURIComponent(jobId)}/epub`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Gera arquivos EPUB 3 (Kindle) a partir de uma pasta arbitrária no disco. */
+  exportFolderEpub: (body: {
+    path: string
+    mode: EpubMode
+    direction: EpubDirection
+    volume?: string
+    chapter?: string
+  }) =>
+    req<EpubResult>('/folder/epub', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** Adaptador do editor para um download do histórico (endpoints /downloads/{id}/tree). */
   jobEditor: (jobId: string): TreeEditorApi => ({
     getTree: () => api.getMangaTree(jobId),

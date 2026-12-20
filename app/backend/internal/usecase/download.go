@@ -35,11 +35,14 @@ type VolumeReq struct {
 
 // DownloadRequest describes a batch download; modo simples = 1 volume sem nome.
 type DownloadRequest struct {
-	Source  string
-	Slug    string
-	Title   string
-	Order   string
-	Volumes []VolumeReq
+	Source        string
+	Slug          string
+	Title         string
+	Order         string
+	Volumes       []VolumeReq
+	EpubMode      domain.EpubMode
+	EpubDirection domain.EpubDirection
+	Metadata      *domain.Manga
 }
 
 // Downloader runs batch chapter downloads as background jobs and emits progress.
@@ -50,14 +53,16 @@ type Downloader struct {
 
 	gate      *domain.RateGate     // nil = sem gate de rate-limit
 	repo      JobRepo              // nil = histórico só em memória
+	epubGen   *EpubGenerator       // nil = sem geração automática de EPUB
 	now       func() time.Time     // injetável para testes
-	delay     func() time.Duration // espera entre capítulos (throttle)
-	retention time.Duration        // poda jobs finalizados mais velhos (0 = nunca)
+	delay       func() time.Duration // espera entre capítulos no modo sequencial (5s padrão)
+	volumeDelay time.Duration        // espera entre volumes consecutivos (15s padrão)
+	retention   time.Duration        // poda jobs finalizados mais velhos (0 = nunca)
+	lastVolDone time.Time            // instante em que o último volume terminou
 
-	// slot serializa o download de capítulos em TODO o app: um capítulo por vez,
-	// mesmo com vários jobs (baixar por volume, refazer etc.). É o que impede a
-	// rajada de requests que dispara o bloqueio por "atividade incomum".
-	slot chan struct{}
+	// slot limita o paralelismo de capítulos dentro de um volume.
+	slot       chan struct{}
+	maxWorkers int
 
 	mu      sync.Mutex
 	jobs    map[string]*domain.Job
@@ -76,6 +81,9 @@ func WithGate(g *domain.RateGate) Option { return func(d *Downloader) { d.gate =
 // WithRepo liga o Downloader a um repositório persistente (histórico).
 func WithRepo(r JobRepo) Option { return func(d *Downloader) { d.repo = r } }
 
+// WithEpubGenerator liga o Downloader ao gerador de EPUB automático pós-download.
+func WithEpubGenerator(g *EpubGenerator) Option { return func(d *Downloader) { d.epubGen = g } }
+
 // WithClock injeta um relógio (testes).
 func WithClock(fn func() time.Time) Option { return func(d *Downloader) { d.now = fn } }
 
@@ -83,6 +91,24 @@ func WithClock(fn func() time.Time) Option { return func(d *Downloader) { d.now 
 // `d`. Zero desativa a poda (mantém o histórico para sempre).
 func WithRetention(d time.Duration) Option {
 	return func(dl *Downloader) { dl.retention = d }
+}
+
+// WithMaxWorkers define quantos capítulos podem ser baixados em paralelo.
+func WithMaxWorkers(n int) Option {
+	return func(d *Downloader) {
+		if n > 0 {
+			d.maxWorkers = n
+		}
+	}
+}
+
+// WithVolumeDelay define a espera entre volumes consecutivos.
+func WithVolumeDelay(d time.Duration) Option {
+	return func(dl *Downloader) {
+		if d >= 0 {
+			dl.volumeDelay = d
+		}
+	}
 }
 
 // WithChapterDelay adiciona uma espera (com jitter) entre capítulos, para ir
@@ -102,18 +128,20 @@ func WithChapterDelay(base time.Duration) Option {
 // throttle) é ligada via Option.
 func NewDownloader(reg SourceRegistry, store PageSaver, bus *EventBus, opts ...Option) *Downloader {
 	d := &Downloader{
-		reg:     reg,
-		store:   store,
-		bus:     bus,
-		now:     time.Now,
-		delay:   func() time.Duration { return 0 },
-		slot:    make(chan struct{}, 1), // 1 = um capítulo por vez em todo o app
-		jobs:    map[string]*domain.Job{},
-		cancels: map[string]context.CancelFunc{},
+		reg:         reg,
+		store:       store,
+		bus:         bus,
+		now:         time.Now,
+		delay:       func() time.Duration { return 0 },
+		volumeDelay: 15 * time.Second,
+		maxWorkers:  2,
+		jobs:        map[string]*domain.Job{},
+		cancels:     map[string]context.CancelFunc{},
 	}
 	for _, o := range opts {
 		o(d)
 	}
+	d.slot = make(chan struct{}, d.maxWorkers)
 	d.loadHistory()
 	return d
 }
@@ -231,7 +259,10 @@ func (d *Downloader) Enqueue(req DownloadRequest) (string, error) {
 	job := &domain.Job{
 		ID: id, Source: req.Source, Slug: req.Slug, Title: req.Title,
 		Status: domain.StatusQueued, Tasks: tasks, TotalChapters: len(tasks),
-		CreatedAt: d.now(),
+		CreatedAt:     d.now(),
+		EpubMode:      req.EpubMode,
+		EpubDirection: req.EpubDirection,
+		Metadata:      req.Metadata,
 	}
 	d.jobs[id] = job
 	ctx, cancel := context.WithCancel(context.Background())
@@ -353,96 +384,252 @@ const maxBlockWaits = 12
 
 func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job) {
 	d.setJobStatus(job.ID, domain.StatusRunning)
-	failed := false
-	blockWaits := 0
-	// Backoff adaptativo: a cada bloqueio, o job passa a ir mais devagar entre
-	// capítulos, para não voltar a tripar o rate-limit do site logo em seguida.
-	var extraDelay time.Duration
+
+	// Agrupa os índices pendentes por volume mantendo a ordem original.
+	type volGroup struct {
+		volume  string
+		indices []int
+	}
+	var groups []volGroup
+	groupIdx := map[string]int{}
 	for i := 0; i < len(job.Tasks); i++ {
-		// Já concluído (ex.: retry no mesmo job só resetou parte dos capítulos):
-		// não re-baixa. Numa fila nova todos estão "queued", então nada é pulado.
 		if job.Tasks[i].Status == domain.StatusCompleted {
 			continue
 		}
+		v := job.Tasks[i].Volume
+		if gi, ok := groupIdx[v]; ok {
+			groups[gi].indices = append(groups[gi].indices, i)
+		} else {
+			groupIdx[v] = len(groups)
+			groups = append(groups, volGroup{volume: v, indices: []int{i}})
+		}
+	}
+
+	// Modo capítulo individual: sequencial com delay de 5s entre capítulos.
+	// Modo volume: capítulos dentro do volume em paralelo + 15s entre volumes.
+	isChapterMode := job.EpubMode == domain.EpubModeChapter
+	failed := false
+
+	for gi, grp := range groups {
 		if ctx.Err() != nil {
-			d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-			d.persist(job.ID)
+			for _, i := range grp.indices {
+				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.persist(job.ID)
+			}
 			continue
 		}
-		// Site nos bloqueou? Em vez de falhar tudo, espera até a liberação que o
-		// próprio site anunciou e refaz ESTE capítulo. Assim "baixar todos" segue
-		// sozinho depois do bloqueio, sem perder o lote nem martelar o site.
-		if d.gate != nil {
-			if be := d.gate.Blocked(d.now()); be != nil {
-				if blockWaits >= maxBlockWaits {
-					failed = true
-					d.setTaskStatus(job.ID, i, domain.StatusFailed, be.Error())
-					d.persist(job.ID)
-					d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
-						ChapterNumber: job.Tasks[i].Chapter.Number, Message: be.Error()})
-					continue
+
+		// Respeita intervalo entre volumes (15s padrão).
+		if grp.volume != "" && d.volumeDelay > 0 {
+			if gi > 0 {
+				d.pause(ctx, d.volumeDelay)
+			} else {
+				d.mu.Lock()
+				wait := d.volumeDelay - d.now().Sub(d.lastVolDone)
+				hasPrev := !d.lastVolDone.IsZero()
+				d.mu.Unlock()
+				if hasPrev && wait > 0 {
+					d.pause(ctx, wait)
 				}
-				blockWaits++
-				extraDelay += 15 * time.Second // vai mais devagar depois de apanhar
-				d.setTaskStatus(job.ID, i, domain.StatusQueued,
-					"bloqueio do site — aguardando liberação "+be.RawTime)
-				d.persist(job.ID)
-				d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
-					ChapterNumber: job.Tasks[i].Chapter.Number, Message: be.Error()})
-				if !d.sleepUntil(ctx, be.Until) {
+			}
+		}
+
+		if isChapterMode || grp.volume == "" {
+			// Sequencial com pausa de 5s entre capítulos.
+			for ci, i := range grp.indices {
+				if ctx.Err() != nil {
 					d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
 					d.persist(job.ID)
 					continue
 				}
-				i-- // liberou: refaz a checagem/baixa deste mesmo capítulo
-				continue
+				if ci > 0 {
+					d.pause(ctx, d.delay())
+				}
+				if !d.acquire(ctx) {
+					d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+					d.persist(job.ID)
+					continue
+				}
+				err := d.runChapter(ctx, src, job, i)
+				d.release()
+				if err != nil {
+					if d.gate != nil {
+						d.gate.Record(err)
+					}
+					failed = true
+					fmt.Printf("[download] job=%s cap=%s error: %v\n", job.ID, job.Tasks[i].Chapter.Number, err)
+					d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
+					d.persist(job.ID)
+					d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
+						ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
+					continue
+				}
+				d.markChapterDone(job.ID, i)
+				d.persist(job.ID)
+				d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
+					ChapterNumber: job.Tasks[i].Chapter.Number})
 			}
-		}
-		if i > 0 {
-			// pacing entre capítulos (fora do slot: não trava outros jobs).
-			// extraDelay cresce a cada bloqueio já sofrido (backoff adaptativo).
-			d.pause(ctx, d.delay()+extraDelay)
-		}
-		// Um capítulo por vez em todo o app: mesmo com vários jobs (por volume,
-		// refazer etc.), nunca baixamos dois capítulos ao mesmo tempo.
-		if !d.acquire(ctx) {
-			d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-			d.persist(job.ID)
-			continue
-		}
-		err := d.runChapter(ctx, src, job, i)
-		d.release()
-		if err != nil {
-			if d.gate != nil {
-				d.gate.Record(err) // tripa a gate se for BlockedError
+		} else {
+			// Volume: baixa capítulos deste volume em paralelo.
+			workers := d.maxWorkers
+			if workers <= 0 {
+				workers = 1
 			}
-			// Bloqueio no meio do capítulo: não é falha definitiva. Volta uma
-			// posição para a checagem da gate, que vai esperar a liberação e refazer.
-			if _, ok := domain.AsBlocked(err); ok {
-				i--
-				continue
+			if len(grp.indices) < workers {
+				workers = len(grp.indices)
 			}
-			failed = true
-			d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
-			d.persist(job.ID)
-			d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
-				ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
-			continue
+			ch := make(chan int, len(grp.indices))
+			for _, idx := range grp.indices {
+				ch <- idx
+			}
+			close(ch)
+
+			var (
+				wg     sync.WaitGroup
+				failMu sync.Mutex
+			)
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range ch {
+						if ctx.Err() != nil {
+							d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+							d.persist(job.ID)
+							continue
+						}
+						if !d.acquire(ctx) {
+							d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+							d.persist(job.ID)
+							continue
+						}
+						err := d.runChapter(ctx, src, job, i)
+						d.release()
+						if err != nil {
+							if d.gate != nil {
+								d.gate.Record(err)
+							}
+							failMu.Lock()
+							failed = true
+							failMu.Unlock()
+							fmt.Printf("[download] job=%s cap=%s error: %v\n", job.ID, job.Tasks[i].Chapter.Number, err)
+							d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
+							d.persist(job.ID)
+							d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
+								ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
+							continue
+						}
+						d.markChapterDone(job.ID, i)
+						d.persist(job.ID)
+						d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
+							ChapterNumber: job.Tasks[i].Chapter.Number})
+					}
+				}()
+			}
+			wg.Wait()
 		}
-		d.markChapterDone(job.ID, i)
-		d.persist(job.ID)
-		d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
-			ChapterNumber: job.Tasks[i].Chapter.Number})
+
+		if grp.volume != "" && ctx.Err() == nil {
+			d.mu.Lock()
+			d.lastVolDone = d.now()
+			d.mu.Unlock()
+		}
 	}
+
 	final := domain.StatusCompleted
 	if ctx.Err() != nil {
 		final = domain.StatusCanceled
 	} else if failed {
 		final = domain.StatusFailed
 	}
+	// Gera o(s) EPUB(s) SOMENTE depois que todos os capítulos do job foram baixados,
+	// garantindo que cada volume fique montado na ordem exata de capítulos e páginas.
+	if final == domain.StatusCompleted {
+		d.maybeBuildEpub(job.ID)
+	}
 	d.setJobStatus(job.ID, final)
 	d.persist(job.ID)
 	d.bus.Publish(domain.Event{Type: domain.EventJobDone, JobID: job.ID, Status: final})
+}
+
+func (d *Downloader) maybeBuildEpub(jobID string) {
+	if d.epubGen == nil {
+		return
+	}
+	j, err := d.Get(jobID)
+	if err != nil {
+		return
+	}
+	mode := j.EpubMode
+	if mode == "" || mode == domain.EpubModeNone {
+		return
+	}
+	dir := j.EpubDirection
+	if dir != domain.EpubDirectionRTL {
+		dir = domain.EpubDirectionLTR
+	}
+	// If the job downloaded specific volumes, only export those volumes so
+	// downloading Vol 2 doesn't unnecessarily rebuild Vol 1's EPUB.
+	seenVol := map[string]bool{}
+	var vols []string
+	hasLoose := false
+	for _, t := range j.Tasks {
+		if t.Volume == "" {
+			hasLoose = true
+			continue
+		}
+		if !seenVol[t.Volume] {
+			seenVol[t.Volume] = true
+			vols = append(vols, t.Volume)
+		}
+	}
+	var allFiles []string
+	var lastErr error
+	if len(vols) > 0 {
+		// Map volume name -> folder name matches storage layout: <title> <vol>
+		for _, v := range vols {
+			volFolder := d.epubGen.cleanName(j.Title + " " + v)
+			res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
+				Mode:      mode,
+				Direction: dir,
+				Volume:    volFolder,
+			}, j.Metadata)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			allFiles = append(allFiles, res.Files...)
+		}
+	}
+	if hasLoose || len(vols) == 0 {
+		res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
+			Mode:      mode,
+			Direction: dir,
+		}, j.Metadata)
+		if err != nil {
+			lastErr = err
+		} else {
+			allFiles = append(allFiles, res.Files...)
+		}
+	}
+	if len(allFiles) > 0 {
+		d.mu.Lock()
+		if job := d.jobs[jobID]; job != nil {
+			job.EpubFiles = allFiles
+		}
+		d.mu.Unlock()
+		d.bus.Publish(domain.Event{
+			Type:    domain.EventEpubDone,
+			JobID:   jobID,
+			Message: fmt.Sprintf("%d EPUB(s) gerado(s)", len(allFiles)),
+		})
+	} else if lastErr != nil {
+		d.bus.Publish(domain.Event{
+			Type:    domain.EventError,
+			JobID:   jobID,
+			Message: "EPUB: " + lastErr.Error(),
+		})
+	}
 }
 
 // acquire pega o slot global (um capítulo por vez). Devolve false se o contexto
@@ -510,15 +697,23 @@ func (d *Downloader) runChapter(ctx context.Context, src domain.Source, job *dom
 		shift = 1
 	}
 
+	// Aviso rápido: em download paralelo, p.Index pode chegar fora de ordem;
+	// contamos páginas já salvas para o indicador de progresso não "andar pra trás".
+	var donePagesMu sync.Mutex
+	donePages := 0
 	return src.DownloadChapter(ctx, ch, func(p domain.Page) error {
 		name := fmt.Sprintf("%03d.jpg", p.Index+shift)
 		if err := d.store.SavePage(job.Title, task.Volume, chapterLabel, name, p.Data); err != nil {
 			return err
 		}
-		d.updateProgress(job.ID, i, p.Index, p.Total)
+		donePagesMu.Lock()
+		donePages++
+		count := donePages
+		donePagesMu.Unlock()
+		d.updateProgress(job.ID, i, count, p.Total)
 		d.bus.Publish(domain.Event{
 			Type: domain.EventProgress, JobID: job.ID, ChapterNumber: ch.Number,
-			Page: p.Index, TotalPages: p.Total,
+			Page: count, TotalPages: p.Total,
 		})
 		return nil
 	})
@@ -607,5 +802,9 @@ func copyJob(j *domain.Job) domain.Job {
 	c := *j
 	c.Tasks = make([]domain.ChapterTask, len(j.Tasks))
 	copy(c.Tasks, j.Tasks)
+	if len(j.EpubFiles) > 0 {
+		c.EpubFiles = make([]string, len(j.EpubFiles))
+		copy(c.EpubFiles, j.EpubFiles)
+	}
 	return c
 }

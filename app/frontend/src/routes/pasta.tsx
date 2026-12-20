@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, type LibraryManga } from '~/api/client'
+import { EpubExportModal } from '~/components/EpubExportModal'
 import { HelpButton } from '~/components/HelpButton'
 import { VolumeEditor } from '~/components/VolumeEditor'
 import { useIncremental } from '~/hooks/useIncremental'
@@ -45,6 +46,7 @@ function MeusMangasPage() {
   // varrer (a varredura devolveria "0 obras" e confundiria com pasta vazia).
   const [available, setAvailable] = useState(true)
   const [editing, setEditing] = useState<LibraryManga | null>(null)
+  const [exportingEpub, setExportingEpub] = useState<LibraryManga | null>(null)
   // Bumpa após fechar o editor para re-varrer a biblioteca (refletir as mudanças).
   const [rev, setRev] = useState(0)
 
@@ -256,6 +258,7 @@ function MeusMangasPage() {
             <LibraryGrid
               mangas={mangas}
               onFix={(m) => setEditing(m)}
+              onExportEpub={(m) => setExportingEpub(m)}
               rev={rev}
             />
           ) : null}
@@ -274,6 +277,22 @@ function MeusMangasPage() {
           }}
         />
       )}
+
+      {/* Exportar EPUB (Kindle) da obra escolhida */}
+      {exportingEpub && (
+        <EpubExportModal
+          title={exportingEpub.manga}
+          volumeCount={exportingEpub.volumes}
+          onExport={(opts) =>
+            api.exportFolderEpub({
+              path: exportingEpub.path,
+              mode: opts.mode,
+              direction: opts.direction,
+            })
+          }
+          onClose={() => setExportingEpub(null)}
+        />
+      )}
     </div>
   )
 }
@@ -283,10 +302,12 @@ function MeusMangasPage() {
 function LibraryGrid({
   mangas,
   onFix,
+  onExportEpub,
   rev,
 }: {
   mangas: LibraryManga[]
   onFix: (m: LibraryManga) => void
+  onExportEpub: (m: LibraryManga) => void
   /** Versão para furar o cache das capas após uma edição. */
   rev: number
 }) {
@@ -354,6 +375,7 @@ function LibraryGrid({
               key={m.path}
               manga={m}
               onFix={() => onFix(m)}
+              onExportEpub={() => onExportEpub(m)}
               rev={rev}
             />
           ))}
@@ -376,10 +398,12 @@ function LibraryGrid({
 function MangaTile({
   manga,
   onFix,
+  onExportEpub,
   rev,
 }: {
   manga: LibraryManga
   onFix: () => void
+  onExportEpub: () => void
   rev: number
 }) {
   const cover = manga.cover
@@ -430,14 +454,24 @@ function MangaTile({
           </span>
         </p>
       </div>
-      <button
-        type="button"
-        onClick={onFix}
-        className="flex items-center justify-center gap-1.5 border-t border-neutral-800 bg-neutral-800/40 px-2.5 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:bg-neutral-800"
-      >
-        <Wrench size={12} aria-hidden="true" />
-        Ver & Editar
-      </button>
+      <div className="grid grid-cols-2 border-t border-neutral-800">
+        <button
+          type="button"
+          onClick={onFix}
+          className="flex items-center justify-center gap-1 bg-neutral-800/40 px-2 py-1.5 text-[11px] font-medium text-neutral-200 transition-colors hover:bg-neutral-800"
+        >
+          <Wrench size={11} aria-hidden="true" />
+          Editar
+        </button>
+        <button
+          type="button"
+          onClick={onExportEpub}
+          className="flex items-center justify-center gap-1 border-l border-neutral-800 bg-amber-950/20 px-2 py-1.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-950/50"
+        >
+          <BookOpen size={11} aria-hidden="true" />
+          EPUB
+        </button>
+      </div>
     </div>
   )
 }

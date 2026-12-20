@@ -55,8 +55,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const prevValidRef = useRef<boolean | null>(null)
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastCheckMsRef = useRef(0)
 
   const doCheck = useCallback(() => {
+    lastCheckMsRef.current = Date.now()
     setLoading(true)
     api
       .health()
@@ -85,18 +87,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false))
   }, [])
 
-  // Checagem inicial + polling a cada 20 s
+  // Checagem inicial + polling a cada 60 s (evita tráfego desnecessário)
   useEffect(() => {
     doCheck()
-    const id = setInterval(doCheck, 20_000)
+    const id = setInterval(doCheck, 60_000)
     return () => clearInterval(id)
   }, [doCheck])
 
-  // Checa quando a janela recupera o foco
+  // Checa quando a janela recupera o foco (no máximo 1x a cada 15 s)
   useEffect(() => {
     if (typeof window === 'undefined') return
-    window.addEventListener('focus', doCheck)
-    return () => window.removeEventListener('focus', doCheck)
+    const onFocus = () => {
+      if (Date.now() - lastCheckMsRef.current > 15_000) doCheck()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [doCheck])
 
   // Relógio de "última verificação há Xs" - tick a cada segundo
